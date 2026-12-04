@@ -348,9 +348,71 @@
     @keyframes pst-flutuar { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
     .pst-icone-flutuante .pst-tooltip { position: absolute; bottom: -30px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.9); color: #fff; font-size: 10px; padding: 4px 8px; border-radius: 6px; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 0.2s; font-weight: 600; }
     .pst-icone-flutuante:hover .pst-tooltip { opacity: 1; }
-  </style>
+  
+
+    /* Modal de detalhes do produto: tema branco gelo */
+    #sizeOverlay .dialog {
+      background: #F2F5F7;
+      color: #252B30;
+      border: 1px solid #DCE3E8;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.35);
+    }
+    #sizeOverlay .dialog-titulo { color: #202830; }
+    #sizeOverlay .dialog-desc { color: #65717B; }
+    #sizeOverlay .dialog .btn-fechar {
+      background: #E2E8ED;
+      color: #26313A;
+      border: 1px solid #CDD6DE;
+      box-shadow: 0 2px 5px rgba(25,35,45,0.15);
+    }
+    #sizeOverlay .dialog .btn-fechar:hover { background: #D5DEE5; }
+    #sizeOverlay .btn-tamanho,
+    #sizeOverlay .btn-extra {
+      background: #FFFFFF;
+      color: #29323A;
+      border-color: #D9E1E7;
+      box-shadow: 0 2px 5px rgba(30,45,55,0.09);
+    }
+    #sizeOverlay .btn-tamanho:hover,
+    #sizeOverlay .btn-extra:hover {
+      background: #F8FAFB;
+      border-color: #BFCBD4;
+      box-shadow: 0 3px 7px rgba(30,45,55,0.12);
+    }
+    #sizeOverlay .btn-tamanho strong { color: #A87900; }
+    #sizeOverlay .btn-tamanho .preco-riscado-modal { color: #87929B; }
+    #sizeOverlay .btn-tamanho.selecionado {
+      background: #F07819;
+      border-color: #D9650C;
+      color: #FFFFFF;
+      box-shadow: 0 3px 0 #B94E08;
+    }
+    #sizeOverlay .btn-tamanho.selecionado strong,
+    #sizeOverlay .btn-tamanho.selecionado .preco-promo-modal,
+    #sizeOverlay .btn-tamanho.selecionado .preco-riscado-modal { color: #FFFFFF; }
+    #sizeOverlay .adicionais-section { border-top-color: #D8E0E6; }
+    #sizeOverlay .adicionais-section .label { color: #D9650C; }
+    #sizeOverlay .btn-extra .preco-extra { color: #D9650C; }
+    #sizeOverlay .btn-extra.selecionado {
+      background: #F07819;
+      border-color: #D9650C;
+      color: #FFFFFF;
+      box-shadow: 0 2px 5px rgba(185,78,8,0.2);
+    }
+    #sizeOverlay .btn-extra.selecionado .preco-extra { color: #FFFFFF; }
+    #sizeOverlay .btn-secundario {
+      background: #E4EAF0;
+      color: #35414A;
+      border-color: #CDD7DF;
+      box-shadow: 0 2px 4px rgba(30,45,55,0.12);
+    }
+    #sizeOverlay .btn-secundario:hover { background: #D8E1E8; }
+    #sizeOverlay .size-fechada-msg { background: #FCE8E7; }
+
+</style>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js"></script>
   <script src="config.js"></script>
   <script src="tracker.js"></script>
 </head>
@@ -1980,15 +2042,105 @@
     }
 
     async function renderizarTudo() {
-      await carregarAdicionais();
       renderDestaques();
       renderCategories();
       renderProducts();
       updateCheckoutText();
     }
 
-    function carregarCardapio() {
+    // Cardápio público: primeiro tenta o JSON do Storage; usa cache local
+    // quando disponível e mantém o Firestore como alternativa de segurança.
+    const CARDAPIO_JSON_PATH = 'cardapios/pasterry.json';
+    const CARDAPIO_CACHE_KEY = 'pasterry_cardapio_cache_v1';
+    let carregandoAdicionaisFallback = false;
+
+    function aplicarCardapioJSON(dados) {
+      if (!dados || !Array.isArray(dados.categorias) || !Array.isArray(dados.produtos)) {
+        throw new Error('Formato do arquivo de cardápio inválido.');
+      }
+
+      CATEGORIES = dados.categorias
+        .filter(cat => cat && cat.ativo !== false)
+        .map(cat => ({
+          id: String(cat.id || 'geral'),
+          name: cat.name || cat.nome || cat.id || 'Geral',
+          ordem: cat.ordem ?? 999
+        }))
+        .sort((a, b) => (a.ordem || 999) - (b.ordem || 999));
+
+      if (CATEGORIES.length === 0) CATEGORIES = [{ id: 'geral', name: 'Geral', ordem: 0 }];
+      PRODUCTS = {};
+      CATEGORIES.forEach(cat => { PRODUCTS[cat.id] = []; });
+
+      dados.produtos.forEach(produto => {
+        if (!produto || produto.ativo === false) return;
+        const catId = String(produto.categoria || 'geral');
+        if (!PRODUCTS[catId]) PRODUCTS[catId] = [];
+        PRODUCTS[catId].push({
+          id: String(produto.id),
+          title: produto.title || 'Sem título',
+          desc: produto.desc || '',
+          img: produto.img || '',
+          price: produto.price || null,
+          sizes: produto.sizes || null,
+          units: produto.units || null,
+          unidade: produto.unidade || '',
+          ativo: true,
+          extras: produto.extras || []
+        });
+      });
+
+      adicionaisCache = Array.isArray(dados.adicionais) ? dados.adicionais
+        .filter(ad => ad && ad.ativo !== false)
+        .map(ad => ({
+          id: String(ad.id),
+          nome: ad.nome || ad.name || 'Item',
+          preco: ad.preco ?? ad.price ?? 2.50,
+          img: ad.img || '',
+          categorias: ad.categorias || [],
+          ativo: true
+        })) : [];
+    }
+
+    async function carregarCardapioJSON() {
+      // Mostra imediatamente a última versão salva no aparelho.
       try {
+        const cache = localStorage.getItem(CARDAPIO_CACHE_KEY);
+        if (cache) {
+          const dadosCache = JSON.parse(cache);
+          aplicarCardapioJSON(dadosCache);
+          await renderizarTudo();
+        }
+      } catch (erroCache) {
+        logDebug('Cache local do cardápio inválido:', erroCache);
+        localStorage.removeItem(CARDAPIO_CACHE_KEY);
+      }
+
+      // Atualiza a cópia local com a versão publicada no Firebase Storage.
+      try {
+        if (!firebase.storage) throw new Error('Firebase Storage não foi carregado.');
+        const url = await firebase.storage().ref(CARDAPIO_JSON_PATH).getDownloadURL();
+        const resposta = await fetch(url, { cache: 'no-store' });
+        if (!resposta.ok) throw new Error('Não foi possível baixar o cardápio publicado.');
+        const dados = await resposta.json();
+        aplicarCardapioJSON(dados);
+        localStorage.setItem(CARDAPIO_CACHE_KEY, JSON.stringify(dados));
+        await renderizarTudo();
+        return true;
+      } catch (erro) {
+        logDebug('Cardápio JSON indisponível; verificando cache/Firestore:', erro);
+        // Se já exibimos um cache válido, não fazemos leituras extras no Firestore.
+        if (localStorage.getItem(CARDAPIO_CACHE_KEY)) return true;
+        return false;
+      }
+    }
+
+    async function carregarCardapioFirestoreFallback() {
+      try {
+        if (!carregandoAdicionaisFallback) {
+          carregandoAdicionaisFallback = true;
+          await carregarAdicionais();
+        }
         const colecaoCategorias = db.collection(NOME_COLECAO_CATEGORIAS);
         const colecaoProdutos = db.collection(NOME_COLECAO_PRODUTOS);
 
@@ -2017,7 +2169,6 @@
             const data = doc.data();
             const catId = data.categoria || 'geral';
             if (!tempProducts[catId]) tempProducts[catId] = [];
-            const isAtivo = data.ativo !== false;
             tempProducts[catId].push({
               id: doc.id,
               title: data.title || 'Sem título',
@@ -2027,7 +2178,7 @@
               sizes: data.sizes || null,
               units: data.units || null,
               unidade: data.unidade || '',
-              ativo: isAtivo,
+              ativo: data.ativo !== false,
               extras: data.extras || []
             });
           });
@@ -2035,6 +2186,16 @@
           renderizarTudo();
         }, (error) => logDebug('Erro produtos:', error));
       } catch (error) { logDebug('Erro crítico cardápio:', error); }
+    }
+
+    async function carregarCardapio() {
+      try {
+        const jsonCarregado = await carregarCardapioJSON();
+        if (!jsonCarregado) await carregarCardapioFirestoreFallback();
+      } catch (error) {
+        logDebug('Erro crítico cardápio:', error);
+        await carregarCardapioFirestoreFallback();
+      }
     }
 
     // ============================================================
