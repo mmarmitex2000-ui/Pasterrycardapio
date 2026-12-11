@@ -710,6 +710,14 @@ h3 .count {
   .cart-item .info .title { font-size: 12px; }
   .cart-item .qty-control .btn { width: 26px; height: 26px; font-size: 14px; }
 }
+
+/* Indicador visual de campo obrigatório não preenchido */
+.campo-pendente-seta{display:block;color:#e00000;background:rgba(255,235,235,.96);border:1px solid #e00000;border-radius:7px;padding:5px 9px;margin:8px 0 3px;font-size:12px;font-weight:800;text-align:left;animation:setaCampoPisca .75s infinite}
+.campo-pendente-seta .seta{display:inline-block;margin-right:6px;font-size:18px;line-height:12px;vertical-align:-2px;animation:setaCampoMove .55s infinite alternate}
+@keyframes setaCampoPisca{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes setaCampoMove{from{transform:translateY(-3px)}to{transform:translateY(3px)}}
+.campo-com-erro{border:2px solid #e00000!important;box-shadow:0 0 0 3px rgba(224,0,0,.14)!important}
+
 </style>
 </head>
 <body>
@@ -783,17 +791,23 @@ h3 .count {
     <button id="btnGeo" class="geo-btn" onclick="usarLocalizacao()">📍 Usar minha localização</button>
     <div id="geoStatus" class="geo-status"></div>
 
-    <label class="field-label"><span class="required">*</span> Nome completo</label>
-    <input id="nome" placeholder="Seu nome" autocomplete="name">
-
     <label class="field-label"><span class="required">*</span> WhatsApp com DDD</label>
     <input id="telefone" placeholder="(11) 99999-9999" inputmode="tel" autocomplete="tel">
 
+    <label class="field-label"><span class="required">*</span> Nome completo</label>
+    <input id="nome" placeholder="Seu nome" autocomplete="name">
+
+    <label class="field-label">CEP <span style="font-weight:400;color:#718096;">(opcional)</span></label>
+    <input id="cep" placeholder="00000-000" inputmode="numeric" autocomplete="postal-code" maxlength="9">
+
     <label class="field-label"><span class="required">*</span> Cidade</label>
-    <select id="cidade"><option value="">Selecione</option></select>
+    <div id="cidadeAutocomplete" style="position:relative;">
+      <input id="cidade" placeholder="Comece a digitar o nome da cidade" autocomplete="off" aria-autocomplete="list" aria-controls="sugestoesCidade" aria-expanded="false">
+      <div id="sugestoesCidade" role="listbox" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:10020;background:#fff;border:1px solid #d7dce2;border-radius:0 0 10px 10px;max-height:190px;overflow-y:auto;box-shadow:0 8px 18px rgba(0,0,0,.14);"></div>
+    </div>
 
     <label class="field-label"><span class="required">*</span> Rua</label>
-    <input id="rua" placeholder="Nome da rua" autocomplete="street-address">
+    <input id="rua" placeholder="Digite o nome da sua rua" autocomplete="street-address" spellcheck="false">
 
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
       <div>
@@ -802,9 +816,15 @@ h3 .count {
       </div>
       <div>
         <label class="field-label"><span class="required">*</span> Bairro</label>
-        <input id="bairro" placeholder="Bairro">
+        <input id="bairro" placeholder="Bairro" autocomplete="address-level3">
       </div>
     </div>
+
+    <label class="field-label">Referência <span style="font-weight:400;color:#718096;">(opcional)</span></label>
+    <input id="referencia" placeholder="Ex.: casa com portão azul, perto da praça" autocomplete="off" maxlength="180">
+
+    <label class="field-label">Observação <span style="font-weight:400;color:#718096;">(opcional)</span></label>
+    <textarea id="observacao" placeholder="Alguma informação sobre seu pedido ou entrega?" rows="3" maxlength="500" style="width:100%;padding:12px 14px;margin:5px 0;border:1.5px solid #333;border-radius:var(--raio-sm);background:#fff;color:#1A1210;font-size:15px;font-family:inherit;resize:vertical;"></textarea>
 
     <label class="field-label"><span class="required">*</span> Forma de pagamento</label>
     <select id="pagamento">
@@ -866,6 +886,17 @@ var cupomAplicado = null;
 var lojaAberta = true;
 var areasEntrega = [];
 var clienteLatLng = null;
+var origemLocalizacaoEntrega = null; // 'endereco' ou 'gps'
+var sequenciaCalculoEndereco = 0;
+var cidadeSelecionadaUF = '';
+var municipiosBrasilCache = null;
+var municipiosBrasilPromise = null;
+var buscaRuaTimer = null;
+var buscaRuaSequencia = 0;
+var ruaSelecionadaFeature = null;
+var googlePlacesLoaderPromise = null;
+var googlePlacesAutocompleteService = null;
+var googlePlacesDetailsService = null;
 var faixasEspeciais = [];
 var cupomEspecialAtivo = false;
 var cupomEspecialAplicado = false;
@@ -949,24 +980,115 @@ function pontoDentroCirculo(lat, lng, center, raio) {
   var c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
   return R * c * 1000 <= raio;
 }
+function obterTaxasEntregaConfiguradas() {
+  var taxas = [];
+  (Array.isArray(areasEntrega) ? areasEntrega : []).forEach(function(area) {
+    var valor = Number(area && area.taxa);
+    if (Number.isFinite(valor) && valor >= 0) taxas.push(valor);
+  });
+  if (configEntrega && Array.isArray(configEntrega.faixas)) {
+    configEntrega.faixas.forEach(function(faixa) {
+      var valor = Number(faixa && faixa.taxa);
+      if (Number.isFinite(valor) && valor >= 0) taxas.push(valor);
+    });
+  }
+  // Se houver áreas cadastradas, elas são a tabela principal. As faixas
+  // só entram quando não existem áreas com taxas válidas.
+  var taxasAreas = (Array.isArray(areasEntrega) ? areasEntrega : [])
+    .map(function(a) { return Number(a && a.taxa); })
+    .filter(function(v) { return Number.isFinite(v) && v >= 0; });
+  if (taxasAreas.length) return taxasAreas;
+  return taxas;
+}
+function menorTaxaEntrega() {
+  var taxas = obterTaxasEntregaConfiguradas();
+  return taxas.length ? Math.min.apply(null, taxas) : 5;
+}
+function maiorTaxaEntrega() {
+  var taxas = obterTaxasEntregaConfiguradas();
+  return taxas.length ? Math.max.apply(null, taxas) : 5;
+}
+
+// Endereço não localizado: usa a 4ª taxa cadastrada com acréscimo de 70%.
+function calcularTaxaFallbackEndereco() {
+  var taxasOrdenadas = [];
+  if (Array.isArray(areasEntrega) && areasEntrega.length) {
+    taxasOrdenadas = areasEntrega
+      .map(function(area) { return Number(area && area.taxa); })
+      .filter(function(valor) { return Number.isFinite(valor) && valor >= 0; });
+  }
+  if (!taxasOrdenadas.length && configEntrega && Array.isArray(configEntrega.faixas)) {
+    taxasOrdenadas = configEntrega.faixas
+      .map(function(faixa) { return Number(faixa && faixa.taxa); })
+      .filter(function(valor) { return Number.isFinite(valor) && valor >= 0; });
+  }
+  if (!taxasOrdenadas.length) return 8.50;
+  var indice = Math.min(3, taxasOrdenadas.length - 1);
+  var taxaBase = taxasOrdenadas[indice];
+  return Math.round(taxaBase * 1.70 * 100) / 100;
+}
+var regiaoTaxaAtual = null;
+
 function calcularTaxa(km, lat, lng) {
+  var taxaCalculada = null;
+  regiaoTaxaAtual = null;
+
   if (areasEntrega.length > 0 && lat !== undefined && lng !== undefined) {
+    var circuloEscolhido = null;
+    var poligonoEscolhido = null;
+
+    // Não depende da ordem em que as áreas foram salvas no Firestore:
+    // entre círculos sobrepostos, escolhe sempre o menor raio que contém o endereço.
     for (var i = 0; i < areasEntrega.length; i++) {
       var area = areasEntrega[i];
-      var dentro = false;
-      if (area.tipo === 'polygon' && area.path) dentro = pontoDentroPoligono(lat, lng, area.path);
-      else if (area.tipo === 'circle' && area.center && area.raio) dentro = pontoDentroCirculo(lat, lng, area.center, area.raio);
-      if (dentro) return Number(area.taxa) || 0;
+      if (!area || !Number.isFinite(Number(area.taxa))) continue;
+
+      if (area.tipo === 'polygon' && Array.isArray(area.path) && area.path.length >= 3 &&
+          pontoDentroPoligono(lat, lng, area.path)) {
+        if (!poligonoEscolhido) poligonoEscolhido = area;
+      } else if (area.tipo === 'circle' && area.center &&
+          Number.isFinite(Number(area.raio)) && Number(area.raio) > 0 &&
+          pontoDentroCirculo(lat, lng, area.center, Number(area.raio))) {
+        if (!circuloEscolhido || Number(area.raio) < Number(circuloEscolhido.raio)) {
+          circuloEscolhido = area;
+        }
+      }
     }
-    return 0;
+
+    var escolhida = circuloEscolhido || poligonoEscolhido;
+    if (escolhida) {
+      taxaCalculada = Number(escolhida.taxa);
+      regiaoTaxaAtual = {
+        tipo: escolhida.tipo || 'área',
+        nome: escolhida.nome || escolhida.label || '',
+        raio: escolhida.tipo === 'circle' ? Number(escolhida.raio) : null,
+        taxa: taxaCalculada
+      };
+    } else {
+      // Fora de todas as áreas: mantém a regra atual da maior taxa cadastrada.
+      taxaCalculada = maiorTaxaEntrega();
+      regiaoTaxaAtual = { tipo: 'fora das áreas', nome: '', raio: null, taxa: taxaCalculada };
+    }
+  } else if (configEntrega && Array.isArray(configEntrega.faixas) && configEntrega.faixas.length) {
+    var faixas = configEntrega.faixas.slice().sort(function(a, b) { return Number(a.ate) - Number(b.ate); });
+    var faixa = null;
+    for (var j = 0; j < faixas.length; j++) {
+      if (Number(km) <= Number(faixas[j].ate)) { faixa = faixas[j]; break; }
+    }
+    faixa = faixa || faixas[faixas.length - 1];
+    taxaCalculada = Number(faixa.taxa);
+    regiaoTaxaAtual = { tipo: 'faixa', nome: 'até ' + faixa.ate + ' km', raio: null, taxa: taxaCalculada };
   }
-  if (!configEntrega || !configEntrega.faixas) return 5;
-  var faixas = configEntrega.faixas.sort(function(a, b) { return a.ate - b.ate; });
-  var f = null;
-  for (var j = 0; j < faixas.length; j++) {
-    if (km <= faixas[j].ate) { f = faixas[j]; break; }
-  }
-  return f ? Number(f.taxa) : Number(faixas[faixas.length - 1].taxa);
+
+  if (!Number.isFinite(taxaCalculada)) taxaCalculada = maiorTaxaEntrega();
+  taxaCalculada = Math.max(menorTaxaEntrega(), taxaCalculada);
+  if (regiaoTaxaAtual) regiaoTaxaAtual.taxa = taxaCalculada;
+  return taxaCalculada;
+}
+
+function textoDiagnosticoEntrega() {
+  // Mensagem simples para o cliente; detalhes do cálculo ficam apenas no console.
+  return '✅ Endereço localizado';
 }
 
 function gerarCodigoPedido() { return Math.floor(1000 + Math.random() * 9000).toString(); }
@@ -1497,15 +1619,7 @@ function carregarConfig() {
         areasEntrega = [];
       }
       if (configEntrega.googleMapsApiKey) GOOGLE_KEY = configEntrega.googleMapsApiKey;
-      var select = document.getElementById('cidade');
-      select.innerHTML = '<option value="">Selecione</option>';
-      var cidades = configEntrega.cidades || [];
-      for (var i = 0; i < cidades.length; i++) {
-        var opt = document.createElement('option');
-        opt.value = cidades[i];
-        opt.textContent = cidades[i];
-        select.appendChild(opt);
-      }
+      atualizarSugestoesCidades();
       renderTotais();
     })
     .catch(function(err) {
@@ -1513,6 +1627,320 @@ function carregarConfig() {
       configEntrega = { loja: {lat: -23.27824, lon: -46.73661}, faixas: [{ate: 3, taxa: 5}, {ate: 5, taxa: 7}], cidades: ['Franco da Rocha'] };
       areasEntrega = [];
     });
+}
+
+function normalizarTextoBusca(valor) {
+  return String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
+function carregarMunicipiosBrasil() {
+  if (municipiosBrasilCache) return Promise.resolve(municipiosBrasilCache);
+  if (municipiosBrasilPromise) return municipiosBrasilPromise;
+
+  // Lista oficial de municípios do IBGE: inclui todas as cidades do Brasil,
+  // não apenas as cidades cadastradas como área de entrega da loja.
+  municipiosBrasilPromise = fetch('https://servicodados.ibge.gov.br/api/v1/localidades/municipios?orderBy=nome')
+    .then(function(r) {
+      if (!r.ok) throw new Error('Não foi possível carregar a lista de municípios');
+      return r.json();
+    })
+    .then(function(lista) {
+      municipiosBrasilCache = (Array.isArray(lista) ? lista : []).map(function(item) {
+        var uf = item.microrregiao && item.microrregiao.mesorregiao &&
+          item.microrregiao.mesorregiao.UF ? item.microrregiao.mesorregiao.UF.sigla : '';
+        return { nome: item.nome || '', uf: uf };
+      }).filter(function(item) { return item.nome && item.uf; });
+
+      try { localStorage.setItem('pasterry_municipios_ibge_v1', JSON.stringify(municipiosBrasilCache)); } catch(e) {}
+      return municipiosBrasilCache;
+    })
+    .catch(function(err) {
+      console.warn('Falha ao carregar municípios do IBGE:', err);
+      try {
+        var salvo = JSON.parse(localStorage.getItem('pasterry_municipios_ibge_v1') || '[]');
+        if (Array.isArray(salvo) && salvo.length) {
+          municipiosBrasilCache = salvo;
+          return salvo;
+        }
+      } catch(e) {}
+      return [];
+    })
+    .finally(function() { municipiosBrasilPromise = null; });
+
+  return municipiosBrasilPromise;
+}
+
+function obterMunicipiosFiltrados(termo) {
+  var busca = normalizarTextoBusca(termo);
+  if (!busca) return [];
+  var municipios = municipiosBrasilCache || [];
+  return municipios.filter(function(item) {
+    return normalizarTextoBusca(item.nome).indexOf(busca) === 0 ||
+      normalizarTextoBusca(item.nome).indexOf(busca) > 0;
+  }).slice(0, 10);
+}
+
+function fecharSugestoesCidade() {
+  var lista = document.getElementById('sugestoesCidade');
+  var campo = document.getElementById('cidade');
+  if (lista) { lista.style.display = 'none'; lista.innerHTML = ''; }
+  if (campo) campo.setAttribute('aria-expanded', 'false');
+}
+
+function mostrarSugestoesCidade() {
+  var campo = document.getElementById('cidade');
+  var lista = document.getElementById('sugestoesCidade');
+  if (!campo || !lista) return;
+
+  var termo = campo.value.trim();
+  lista.innerHTML = '';
+  if (termo.length < 2) { fecharSugestoesCidade(); return; }
+
+  if (!municipiosBrasilCache) {
+    lista.innerHTML = '<div style="padding:12px 14px;color:#64748b;">Buscando cidades do Brasil...</div>';
+    lista.style.display = 'block';
+    campo.setAttribute('aria-expanded', 'true');
+    carregarMunicipiosBrasil().then(function() {
+      if (campo.value.trim() === termo) mostrarSugestoesCidade();
+    });
+    return;
+  }
+
+  var encontradas = obterMunicipiosFiltrados(termo);
+  if (!encontradas.length) {
+    lista.innerHTML = '<div style="padding:12px 14px;color:#64748b;">Nenhuma cidade encontrada. Confira a digitação.</div>';
+    lista.style.display = 'block';
+    campo.setAttribute('aria-expanded', 'true');
+    return;
+  }
+
+  encontradas.forEach(function(municipio) {
+    var opcao = document.createElement('button');
+    opcao.type = 'button';
+    opcao.textContent = municipio.nome + ' - ' + municipio.uf;
+    opcao.setAttribute('role', 'option');
+    opcao.style.cssText = 'display:block;width:100%;padding:12px 14px;text-align:left;border:0;border-bottom:1px solid #edf0f2;background:#fff;color:#263238;font-size:15px;cursor:pointer;';
+    opcao.addEventListener('mouseenter', function() { opcao.style.background = '#f1f6f2'; });
+    opcao.addEventListener('mouseleave', function() { opcao.style.background = '#fff'; });
+    opcao.addEventListener('click', function() {
+      campo.value = municipio.nome;
+      cidadeSelecionadaUF = municipio.uf;
+      fecharSugestoesCidade();
+      var campoRua = document.getElementById('rua');
+      if (campoRua) campoRua.value = '';
+      ruaSelecionadaFeature = null;
+      fecharSugestoesRua();
+      taxaAtual = null;
+      clienteLatLng = null;
+      campo.dispatchEvent(new Event('change', { bubbles: true }));
+      calcDebounced();
+      document.getElementById('rua').focus();
+    });
+    lista.appendChild(opcao);
+  });
+  lista.style.display = 'block';
+  campo.setAttribute('aria-expanded', 'true');
+}
+
+function atualizarSugestoesCidades() {
+  // As sugestões aparecem conforme o cliente digita; não há menu suspenso fixo.
+  mostrarSugestoesCidade();
+}
+
+function carregarGooglePlaces() {
+  if (window.google && google.maps && google.maps.places &&
+      google.maps.places.AutocompleteService && google.maps.places.PlacesService) {
+    return Promise.resolve(true);
+  }
+  if (googlePlacesLoaderPromise) return googlePlacesLoaderPromise;
+  if (!GOOGLE_KEY) return Promise.reject(new Error('Chave do Google Maps não configurada.'));
+
+  googlePlacesLoaderPromise = new Promise(function(resolve, reject) {
+    var scriptExistente = document.querySelector('script[data-google-places-loader="1"]');
+    var script = scriptExistente || document.createElement('script');
+    var finalizado = false;
+
+    function concluir(ok, erro) {
+      if (finalizado) return;
+      finalizado = true;
+      if (ok && window.google && google.maps && google.maps.places &&
+          google.maps.places.AutocompleteService && google.maps.places.PlacesService) {
+        try {
+          googlePlacesAutocompleteService = googlePlacesAutocompleteService ||
+            new google.maps.places.AutocompleteService();
+          googlePlacesDetailsService = googlePlacesDetailsService ||
+            new google.maps.places.PlacesService(document.createElement('div'));
+          resolve(true);
+        } catch (e) { reject(e); }
+      } else {
+        reject(erro || new Error('Biblioteca Google Places indisponível. Verifique se a API Places está habilitada.'));
+      }
+    }
+
+    if (scriptExistente) {
+      script.addEventListener('load', function() { concluir(true); }, { once: true });
+      script.addEventListener('error', function() { concluir(false, new Error('Falha ao carregar Google Places.')); }, { once: true });
+      if (window.google && google.maps && google.maps.places) concluir(true);
+      return;
+    }
+
+    script.src = 'https://maps.googleapis.com/maps/api/js?key=' +
+      encodeURIComponent(GOOGLE_KEY) + '&libraries=places&language=pt-BR&region=BR';
+    script.async = true;
+    script.defer = true;
+    script.dataset.googlePlacesLoader = '1';
+    script.onload = function() { concluir(true); };
+    script.onerror = function() { concluir(false, new Error('Não foi possível carregar Google Places.')); };
+    document.head.appendChild(script);
+  }).catch(function(err) {
+    googlePlacesLoaderPromise = null;
+    throw err;
+  });
+
+  return googlePlacesLoaderPromise;
+}
+
+function fecharSugestoesRua() {
+  var lista = document.getElementById('sugestoesRua');
+  var campo = document.getElementById('rua');
+  if (lista) { lista.style.display = 'none'; lista.innerHTML = ''; }
+  if (campo) campo.setAttribute('aria-expanded', 'false');
+}
+
+function componenteEnderecoGoogle(componentes, tipos) {
+  for (var i = 0; i < (componentes || []).length; i++) {
+    for (var j = 0; j < tipos.length; j++) {
+      if ((componentes[i].types || []).indexOf(tipos[j]) !== -1) {
+        return componentes[i].long_name || '';
+      }
+    }
+  }
+  return '';
+}
+
+function mostrarSugestoesRua() {
+  var campo = document.getElementById('rua');
+  var lista = document.getElementById('sugestoesRua');
+  var cidade = document.getElementById('cidade');
+  if (!campo || !lista || !cidade) return;
+
+  var termo = campo.value.trim();
+  var municipio = cidade.value.trim();
+  var uf = cidadeSelecionadaUF;
+  var sequencia = ++buscaRuaSequencia;
+  lista.innerHTML = '';
+
+  if (termo.length < 3) { fecharSugestoesRua(); return; }
+  if (!municipio || !uf) {
+    lista.innerHTML = '<div style="padding:12px 14px;color:#64748b;">Primeiro selecione uma cidade nas sugestões.</div>';
+    lista.style.display = 'block';
+    campo.setAttribute('aria-expanded', 'true');
+    return;
+  }
+
+  lista.innerHTML = '<div style="padding:12px 14px;color:#64748b;">🔎 Procurando endereços em ' +
+    municipio.replace(/[&<>"']/g, '') + ' - ' + uf + '...</div>';
+  lista.style.display = 'block';
+  campo.setAttribute('aria-expanded', 'true');
+
+  carregarGooglePlaces().then(function() {
+    if (sequencia !== buscaRuaSequencia || campo.value.trim() !== termo) return;
+
+    var consulta = termo + ', ' + municipio + ', ' + uf + ', Brasil';
+    googlePlacesAutocompleteService.getPlacePredictions({
+      input: consulta,
+      componentRestrictions: { country: 'br' },
+      types: ['address']
+    }, function(predictions, status) {
+      if (sequencia !== buscaRuaSequencia || campo.value.trim() !== termo ||
+          cidade.value.trim() !== municipio || cidadeSelecionadaUF !== uf) return;
+
+      var okStatus = google.maps.places.PlacesServiceStatus.OK;
+      var zeroStatus = google.maps.places.PlacesServiceStatus.ZERO_RESULTS;
+      lista.innerHTML = '';
+
+      if (status !== okStatus || !predictions || !predictions.length) {
+        var msg = status === zeroStatus
+          ? 'Nenhum endereço encontrado nessa cidade. Tente escrever o nome completo da rua.'
+          : 'Não foi possível consultar o Google Places. Verifique se a API Places está habilitada e se a chave permite este domínio.';
+        lista.innerHTML = '<div style="padding:12px 14px;color:#64748b;">' + msg + '</div>';
+        lista.style.display = 'block';
+        return;
+      }
+
+      predictions.slice(0, 8).forEach(function(prediction) {
+        var opcao = document.createElement('button');
+        opcao.type = 'button';
+        opcao.setAttribute('role', 'option');
+        opcao.style.cssText = 'display:block;width:100%;padding:12px 14px;text-align:left;border:0;border-bottom:1px solid #edf0f2;background:#fff;color:#263238;font-size:14px;cursor:pointer;';
+        opcao.textContent = prediction.description;
+        opcao.addEventListener('mouseenter', function() { opcao.style.background = '#f1f6f2'; });
+        opcao.addEventListener('mouseleave', function() { opcao.style.background = '#fff'; });
+        opcao.addEventListener('click', function() {
+          opcao.textContent = 'Carregando endereço...';
+          opcao.disabled = true;
+
+          googlePlacesDetailsService.getDetails({
+            placeId: prediction.place_id,
+            fields: ['address_components', 'formatted_address', 'geometry']
+          }, function(place, detailStatus) {
+            if (detailStatus !== google.maps.places.PlacesServiceStatus.OK || !place) {
+              opcao.textContent = 'Não foi possível carregar este endereço';
+              return;
+            }
+
+            var comp = place.address_components || [];
+            var nomeRua = componenteEnderecoGoogle(comp, ['route']);
+            var bairro = componenteEnderecoGoogle(comp, [
+              'sublocality_level_1', 'sublocality', 'neighborhood', 'administrative_area_level_3'
+            ]);
+            var cepEncontrado = componenteEnderecoGoogle(comp, ['postal_code']);
+            var cidadeEncontrada = componenteEnderecoGoogle(comp, [
+              'administrative_area_level_2', 'locality', 'postal_town'
+            ]);
+            var estadoEncontrado = componenteEnderecoGoogle(comp, ['administrative_area_level_1']);
+
+            campo.value = nomeRua || place.formatted_address || prediction.description;
+            if (bairro) document.getElementById('bairro').value = bairro;
+            if (cepEncontrado && document.getElementById('cep')) {
+              document.getElementById('cep').value = formatarCEP(cepEncontrado);
+            }
+            if (cidadeEncontrada) cidade.value = cidadeEncontrada;
+            if (estadoEncontrado) {
+              var sigla = componenteEnderecoGoogle(comp, ['administrative_area_level_1']);
+              // A cidade foi selecionada previamente na lista do IBGE; preserva a UF selecionada.
+              if (sigla && cidadeSelecionadaUF && sigla.toLowerCase().indexOf(cidadeSelecionadaUF.toLowerCase()) === -1) {
+                console.warn('Estado retornado pelo Google diferente do selecionado:', sigla);
+              }
+            }
+
+            ruaSelecionadaFeature = place;
+            fecharSugestoesRua();
+            taxaAtual = null;
+            clienteLatLng = null;
+            renderTotais();
+            renderCupom();
+            if (document.getElementById('numero').value.trim()) calcularTaxaEndereco();
+            else document.getElementById('numero').focus();
+          });
+        });
+        lista.appendChild(opcao);
+      });
+
+      lista.style.display = 'block';
+      campo.setAttribute('aria-expanded', 'true');
+    });
+  }).catch(function(err) {
+    if (sequencia !== buscaRuaSequencia) return;
+    console.error('Erro Google Places:', err);
+    lista.innerHTML = '<div style="padding:12px 14px;color:#64748b;">Falha ao carregar a busca de ruas. Confira a chave do Google Maps e habilite a API Places.</div>';
+    lista.style.display = 'block';
+  });
+}
+
+function atualizarSugestoesRuas() {
+  if (buscaRuaTimer) clearTimeout(buscaRuaTimer);
+  buscaRuaTimer = setTimeout(mostrarSugestoesRua, 350);
 }
 
 function debounce(fn, d) {
@@ -1524,28 +1952,212 @@ function debounce(fn, d) {
   };
 }
 
+function obterComponenteGeocode(componentes, tipos) {
+  for (var i = 0; i < componentes.length; i++) {
+    for (var j = 0; j < tipos.length; j++) {
+      if (componentes[i].types.indexOf(tipos[j]) !== -1) return componentes[i].long_name || '';
+    }
+  }
+  return '';
+}
+
+function formatarCEP(valor) {
+  var n = String(valor || '').replace(/\D/g, '').slice(0, 8);
+  return n.length > 5 ? n.slice(0, 5) + '-' + n.slice(5) : n;
+}
+
+function buscarDadosCEP(cepValor) {
+  var numeroCEP = String(cepValor || '').replace(/\D/g, '');
+  if (numeroCEP.length !== 8) return Promise.resolve(null);
+
+  return fetch('https://viacep.com.br/ws/' + numeroCEP + '/json/')
+    .then(function(r) {
+      if (!r.ok) throw new Error('Falha ao consultar CEP');
+      return r.json();
+    })
+    .then(function(d) {
+      if (d.erro) return null;
+      var rua = document.getElementById('rua');
+      var bairro = document.getElementById('bairro');
+      var cidade = document.getElementById('cidade');
+      if (d.logradouro && !rua.value.trim()) rua.value = d.logradouro;
+      if (d.bairro && !bairro.value.trim()) bairro.value = d.bairro;
+      if (d.localidade) cidade.value = d.localidade;
+      if (d.uf) cidadeSelecionadaUF = d.uf;
+      return {
+        rua: d.logradouro || '',
+        bairro: d.bairro || '',
+        cidade: d.localidade || '',
+        uf: d.uf || '',
+        cep: formatarCEP(numeroCEP)
+      };
+    })
+    .catch(function(e) {
+      console.warn('ViaCEP indisponível:', e);
+      return null;
+    });
+}
+
+function consultarGeocode(endereco) {
+  var url = 'https://maps.googleapis.com/maps/api/geocode/json?address=' +
+    encodeURIComponent(endereco) + '&key=' + GOOGLE_KEY + '&language=pt-BR&region=br';
+  return fetch(url).then(function(r) { return r.json(); });
+}
+
 function calcularTaxaEndereco() {
+  origemLocalizacaoEntrega = 'endereco';
+  var sequenciaAtual = ++sequenciaCalculoEndereco;
   var rua = document.getElementById('rua');
   var numero = document.getElementById('numero');
+  var bairro = document.getElementById('bairro');
   var cidade = document.getElementById('cidade');
-  if (rua.value.length < 3 || !numero.value || !cidade.value) return;
+  var cep = document.getElementById('cep');
+  var status = document.getElementById('geoStatus');
 
-  var end = rua.value + ', ' + numero.value + ', ' + cidade.value + ', SP';
-  fetch('https://maps.googleapis.com/maps/api/geocode/json?address=' + encodeURIComponent(end) + '&key=' + GOOGLE_KEY)
-    .then(function(r) { return r.json(); })
-    .then(function(d) {
-      if (d.results[0] && configEntrega && configEntrega.loja) {
-        var loc = d.results[0].geometry.location;
-        clienteLatLng = { lat: loc.lat, lng: loc.lng };
-        distanciaAtual = distanciaKm(configEntrega.loja.lat, configEntrega.loja.lon, loc.lat, loc.lng);
-        taxaAtual = calcularTaxa(distanciaAtual, loc.lat, loc.lng);
-        renderTotais();
-        renderCupom();
+  if (!rua.value.trim() || rua.value.trim().length < 3 || !numero.value.trim()) return Promise.resolve(false);
+
+  if (status) status.textContent = '⏳ Localizando endereço e calculando entrega...';
+
+  var cepDigits = cep ? cep.value.replace(/\D/g, '') : '';
+  var cidadeDigitada = cidade.value.trim();
+  var ufSelecionada = cidadeSelecionadaUF;
+  var base = [rua.value.trim(), numero.value.trim(), bairro.value.trim()].filter(Boolean).join(', ');
+  var consultas = [];
+
+  // A cidade pode ser qualquer município brasileiro selecionado na busca.
+  // UF evita ambiguidades entre cidades/ruas com nomes iguais.
+  if (cidadeDigitada) {
+    var complementoCidade = cidadeDigitada + (ufSelecionada ? ', ' + ufSelecionada : '') + ', Brasil';
+    consultas.push(base + ', ' + complementoCidade);
+    consultas.push(rua.value.trim() + ', ' + numero.value.trim() + ', ' + complementoCidade);
+  }
+
+  if (cepDigits.length === 8) {
+    consultas.push(base + ', CEP ' + cepDigits + ', Brasil');
+    consultas.push('CEP ' + cepDigits + ', ' + numero.value.trim() + ', Brasil');
+  }
+
+  if (!cidadeDigitada && !consultas.length) {
+    consultas.push(base + ', Brasil');
+  }
+
+  // Remove consultas repetidas.
+  consultas = consultas.filter(function(v, i, a) { return a.indexOf(v) === i; });
+
+  function tentarConsulta(indice) {
+    if (sequenciaAtual !== sequenciaCalculoEndereco) return Promise.resolve(false);
+    if (indice >= consultas.length) {
+      var taxaFallback = calcularTaxaFallbackEndereco();
+      if (status) { status.textContent = ''; status.className = 'geo-status'; }
+      taxaAtual = taxaFallback;
+      regiaoTaxaAtual = { tipo: 'endereço não localizado', nome: '4ª taxa cadastrada + 70%', raio: null, taxa: taxaFallback };
+      distanciaAtual = null;
+      clienteLatLng = null;
+      origemLocalizacaoEntrega = 'endereco';
+      renderTotais();
+      renderCupom();
+      return Promise.resolve(false);
+    }
+
+    return consultarGeocode(consultas[indice]).then(function(d) {
+      if (sequenciaAtual !== sequenciaCalculoEndereco) return false;
+      if (!d || d.status !== 'OK' || !d.results || !d.results.length) return tentarConsulta(indice + 1);
+
+      // Prioriza resultados de endereço/rua, evitando calcular por um CEP genérico
+      // quando o Google não conseguiu localizar o número informado.
+      // Para cobrar corretamente, exige um resultado de endereço/número.
+      // Não aceita apenas o centro da rua, CEP ou um resultado genérico,
+      // pois isso pode colocar uma casa distante dentro do círculo errado.
+      var resultado = d.results.find(function(item) {
+        return item.geometry && item.geometry.location &&
+          (item.types.indexOf('street_address') !== -1 ||
+           item.types.indexOf('premise') !== -1 ||
+           item.types.indexOf('subpremise') !== -1);
+      });
+      if (!resultado) return tentarConsulta(indice + 1);
+
+      var comp = resultado.address_components || [];
+      var cidadeEncontrada = obterComponenteGeocode(comp, ['administrative_area_level_2', 'locality']);
+      var cepEncontrado = obterComponenteGeocode(comp, ['postal_code']);
+      var loc = resultado.geometry && resultado.geometry.location;
+
+      // Evita aceitar um resultado de outra cidade quando a consulta foi feita
+      // para uma cidade de atendimento específica.
+      if (!cidadeEncontrada || !loc || !configEntrega || !configEntrega.loja) {
+        return tentarConsulta(indice + 1);
       }
-    })
-    .catch(function(e) { console.error('Erro taxa:', e); });
+
+      cidade.value = cidadeEncontrada;
+      if (cepEncontrado && cep) cep.value = formatarCEP(cepEncontrado);
+      clienteLatLng = { lat: loc.lat, lng: loc.lng };
+      distanciaAtual = distanciaKm(configEntrega.loja.lat, configEntrega.loja.lon, loc.lat, loc.lng);
+      taxaAtual = calcularTaxa(distanciaAtual, loc.lat, loc.lng);
+
+      origemLocalizacaoEntrega = 'endereco';
+      if (status) status.textContent = textoDiagnosticoEntrega(cidadeEncontrada, distanciaAtual, loc.lat, loc.lng, 'endereco');
+      renderTotais();
+      renderCupom();
+      return true;
+    }).catch(function(e) {
+      console.warn('Falha na tentativa de geocodificação:', e);
+      return tentarConsulta(indice + 1);
+    });
+  }
+
+  return tentarConsulta(0);
 }
 var calcDebounced = debounce(calcularTaxaEndereco, 800);
+
+function preencherDadosCliente(cliente) {
+  if (!cliente) return;
+  ['nome', 'rua', 'numero', 'bairro', 'cidade', 'cep'].forEach(function(campo) {
+    var el = document.getElementById(campo);
+    if (el && cliente[campo] !== undefined && cliente[campo] !== null && String(cliente[campo]).trim()) {
+      el.value = String(cliente[campo]);
+    }
+  });
+  var telefone = document.getElementById('telefone');
+  if (telefone && cliente.telefone) telefone.value = mascaraTelefoneValor(cliente.telefone);
+  if (cliente.lat && cliente.lng) clienteLatLng = { lat: Number(cliente.lat), lng: Number(cliente.lng) };
+}
+
+function mascaraTelefoneValor(valor) {
+  var n = String(valor || '').replace(/\D/g, '').slice(0, 11);
+  if (n.length <= 2) return n ? '(' + n : '';
+  if (n.length <= 7) return '(' + n.slice(0, 2) + ') ' + n.slice(2);
+  return '(' + n.slice(0, 2) + ') ' + n.slice(2, 7) + '-' + n.slice(7);
+}
+
+function buscarUltimoClientePorTelefone() {
+  var tel = document.getElementById('telefone');
+  var digits = tel.value.replace(/\D/g, '');
+  if (digits.length < 10) return;
+
+  try {
+    var salvo = JSON.parse(localStorage.getItem('pasterry_cliente_v1') || 'null');
+    if (salvo && String(salvo.telefone || '').replace(/\D/g, '') === digits) {
+      preencherDadosCliente(salvo);
+      var status = document.getElementById('geoStatus');
+      if (status) status.textContent = '✅ Dados do último pedido carregados.';
+      if (salvo.rua && salvo.numero && salvo.bairro) calcularTaxaEndereco();
+      return;
+    }
+
+    var historico = JSON.parse(localStorage.getItem('pedidos_pasterry_v1') || '[]');
+    var anterior = historico.slice().reverse().find(function(p) {
+      var c = p.cliente || {};
+      return String(c.telefone || '').replace(/\D/g, '') === digits;
+    });
+    if (anterior && anterior.cliente) {
+      preencherDadosCliente(anterior.cliente);
+      var statusHist = document.getElementById('geoStatus');
+      if (statusHist) statusHist.textContent = '✅ Dados do último pedido carregados.';
+      if (anterior.cliente.rua && anterior.cliente.numero && anterior.cliente.bairro) calcularTaxaEndereco();
+    }
+  } catch (e) {
+    console.warn('Não foi possível recuperar os dados locais do cliente:', e);
+  }
+}
 
 function abrirModal() {
   if (!lojaAberta) { showToast('Loja fechada', 'error'); return; }
@@ -1563,8 +2175,12 @@ function usarLocalizacao() {
   var btn = document.getElementById('btnGeo');
   var status = document.getElementById('geoStatus');
   if (!navigator.geolocation) { status.textContent = '❌ GPS indisponível'; status.className = 'geo-status error'; return; }
+  // A escolha explícita do botão ativa o GPS. Qualquer edição posterior
+  // dos campos volta automaticamente para o cálculo pelo endereço digitado.
+  origemLocalizacaoEntrega = 'gps';
+  sequenciaCalculoEndereco++;
   btn.disabled = true;
-  status.textContent = '⏳ Buscando...';
+  status.textContent = '⏳ Buscando sua localização pelo GPS...';
   status.className = 'geo-status';
   navigator.geolocation.getCurrentPosition(
     function(pos) {
@@ -1577,32 +2193,28 @@ function usarLocalizacao() {
       fetch('https://maps.googleapis.com/maps/api/geocode/json?latlng=' + lat + ',' + lon + '&key=' + GOOGLE_KEY + '&language=pt-BR')
         .then(function(r) { return r.json(); })
         .then(function(data) {
-          if (data.results[0]) {
-            var comp = data.results[0].address_components;
-            var get = function(t) {
-              var found = null;
-              for (var i = 0; i < comp.length; i++) { if (comp[i].types.indexOf(t) !== -1) { found = comp[i]; break; } }
-              return found ? found.long_name : '';
-            };
-            document.getElementById('rua').value = get('route');
-            document.getElementById('numero').value = get('street_number');
-            document.getElementById('bairro').value = get('sublocality') || get('sublocality_level_1') || get('neighborhood');
-            var cid = get('administrative_area_level_2') || get('locality');
-            var select = document.getElementById('cidade');
-            var existe = false;
-            for (var k = 0; k < select.options.length; k++) { if (select.options[k].value === cid) { existe = true; break; } }
-            if (cid && !existe) { var opt = document.createElement('option'); opt.value = cid; opt.textContent = cid; select.appendChild(opt); }
-            if (cid) select.value = cid;
+          // Não deixa uma resposta antiga de GPS sobrescrever um endereço
+          // que o cliente começou a digitar enquanto o GPS carregava.
+          if (origemLocalizacaoEntrega !== 'gps') return;
+          if (data.results && data.results[0]) {
+            var comp = data.results[0].address_components || [];
+            document.getElementById('rua').value = obterComponenteGeocode(comp, ['route']);
+            document.getElementById('numero').value = obterComponenteGeocode(comp, ['street_number']);
+            document.getElementById('bairro').value = obterComponenteGeocode(comp, ['sublocality', 'sublocality_level_1', 'neighborhood', 'administrative_area_level_3']);
+            document.getElementById('cidade').value = obterComponenteGeocode(comp, ['administrative_area_level_2', 'locality']);
+            cidadeSelecionadaUF = obterComponenteGeocode(comp, ['administrative_area_level_1']);
+            var cepGPS = obterComponenteGeocode(comp, ['postal_code']);
+            if (cepGPS) document.getElementById('cep').value = formatarCEP(cepGPS);
           }
           renderTotais();
           renderCupom();
-          status.textContent = '✅ ' + distanciaAtual.toFixed(1) + ' km';
+          status.textContent = textoDiagnosticoEntrega('Localização GPS', distanciaAtual, lat, lon, 'gps');
           status.className = 'geo-status';
           btn.disabled = false;
         })
-        .catch(function(e) { status.textContent = '❌ Erro endereço'; status.className = 'geo-status error'; btn.disabled = false; });
+        .catch(function(e) { status.textContent = '❌ Erro ao consultar o endereço do GPS'; status.className = 'geo-status error'; btn.disabled = false; });
     },
-    function(err) { status.textContent = '⚠️ Permita o GPS'; status.className = 'geo-status error'; btn.disabled = false; },
+    function(err) { status.textContent = '⚠️ Não foi possível obter o GPS. Digite seu endereço para calcular a entrega.'; status.className = 'geo-status error'; btn.disabled = false; },
     {enableHighAccuracy: true, timeout: 12000}
   );
 }
@@ -1610,6 +2222,27 @@ function usarLocalizacao() {
 // ============================================================
 // ENVIAR PEDIDO
 // ============================================================
+
+function limparIndicadoresCampos() {
+  document.querySelectorAll('.campo-pendente-seta').forEach(function(el){el.remove();});
+  document.querySelectorAll('.campo-com-erro').forEach(function(el){el.classList.remove('campo-com-erro');});
+}
+function indicarCampoPendente(campo,mensagem) {
+  if(!campo)return;
+  var seta=document.createElement('div');
+  seta.className='campo-pendente-seta';
+  seta.innerHTML='<span class="seta">⬇</span>'+mensagem;
+  campo.parentNode.insertBefore(seta,campo);
+  if(campo.matches && campo.matches('input,select,textarea'))campo.classList.add('campo-com-erro');
+  function limpar(){
+    if(String(campo.value||'').trim()){
+      seta.remove();campo.classList.remove('campo-com-erro');
+      campo.removeEventListener('input',limpar);campo.removeEventListener('change',limpar);
+    }
+  }
+  campo.addEventListener('input',limpar);campo.addEventListener('change',limpar);
+}
+
 function enviarPedido() {
   if (!lojaAberta) { showToast('Loja fechada', 'error'); return; }
   var c = getCart();
@@ -1627,13 +2260,36 @@ function enviarPedido() {
   var pagamento = document.getElementById('pagamento');
   var trocoInput = document.getElementById('troco');
 
-  if (!nome.value.trim()) { alert('Digite seu nome'); nome.focus(); return; }
+  limparIndicadoresCampos();
   var telDigits = telefone.value.replace(/\D/g, '');
-  if (telDigits.length < 10) { alert('WhatsApp inválido'); telefone.focus(); return; }
-  if (!cidade.value || !rua.value.trim() || !numero.value.trim() || !bairro.value.trim() || !pagamento.value) {
-    alert('Preencha todos os campos *'); return;
+  var camposPendentes = [];
+  if (telDigits.length < 10 || telDigits.length > 11) camposPendentes.push({campo:telefone,texto:'Informe um WhatsApp válido com DDD.'});
+  if (!nome.value.trim()) camposPendentes.push({campo:nome,texto:'Digite seu nome completo.'});
+  if (!rua.value.trim()) camposPendentes.push({campo:document.getElementById('ruaAutocomplete')||rua,texto:'Digite o nome da rua.'});
+  if (!numero.value.trim()) camposPendentes.push({campo:numero,texto:'Informe o número do endereço.'});
+  if (!bairro.value.trim()) camposPendentes.push({campo:bairro,texto:'Informe o bairro.'});
+  if (!cidade.value.trim()) camposPendentes.push({campo:document.getElementById('cidadeAutocomplete')||cidade,texto:'Informe a cidade.'});
+  if (!pagamento.value) camposPendentes.push({campo:pagamento,texto:'Escolha a forma de pagamento.'});
+  if (pagamento.value === 'Dinheiro' && !trocoInput.value.trim()) camposPendentes.push({campo:trocoInput,texto:'Informe quanto vai pagar em dinheiro.'});
+
+  if (camposPendentes.length) {
+    erroEl.innerHTML='<strong>Preencha os campos indicados pelas setas vermelhas.</strong>';
+    erroEl.classList.add('visible');
+    camposPendentes.forEach(function(item){indicarCampoPendente(item.campo,item.texto);});
+    var primeiro=camposPendentes[0].campo;
+    primeiro.scrollIntoView({behavior:'smooth',block:'center'});
+    var foco=primeiro.querySelector?primeiro.querySelector('input,select'):primeiro;
+    if(foco&&foco.focus)setTimeout(function(){foco.focus();},350);
+    return;
   }
-  if (taxaAtual === null) taxaAtual = 5;
+  if (taxaAtual === null) {
+    // Segurança: se ainda não houver taxa calculada, aplica a mesma regra
+    // especial de endereço não localizado (4ª taxa cadastrada + 70%).
+    taxaAtual = calcularTaxaFallbackEndereco();
+    regiaoTaxaAtual = { tipo: 'endereço não localizado', nome: '4ª taxa cadastrada + 70%', raio: null, taxa: taxaAtual };
+    renderTotais();
+    renderCupom();
+  }
 
   var btn = document.querySelector('#modalEndereco .btn.primary');
   btn.disabled = true;
@@ -1682,14 +2338,18 @@ function enviarPedido() {
   var pedido = {
     id: codigoPedido, numeroPedido: codigoPedido, origem: 'cardapio',
     cliente: {
-      nome: nome.value.trim(), telefone: telDigits, cidade: cidade.value,
+      nome: nome.value.trim(), telefone: telDigits, cep: document.getElementById('cep').value.trim(), cidade: cidade.value.trim(),
       rua: rua.value.trim(), numero: numero.value.trim(), bairro: bairro.value.trim(),
+      referencia: document.getElementById('referencia').value.trim(),
+      observacao: document.getElementById('observacao').value.trim(),
       pagamento: pagamento.value,
       troco: valorDigitado ? Math.round(valorRecebido * 100) : null,
       lat: clienteLatLng ? clienteLatLng.lat : null,
       lng: clienteLatLng ? clienteLatLng.lng : null
     },
     itens: itensFormatados,
+    observacao: document.getElementById('observacao').value.trim(),
+    referencia: document.getElementById('referencia').value.trim(),
     subtotal: subTotal, taxa: taxaAtual, taxaEntrega: taxaAtual,
     distanciaKm: distanciaAtual ? Number(distanciaAtual.toFixed(2)) : null,
     total: totalFinal, pagamento: pagamento.value,
@@ -1753,12 +2413,85 @@ document.addEventListener('DOMContentLoaded', function() {
   carregarExtras();
   renderCart();
 
+  try {
+    var municipiosSalvos = JSON.parse(localStorage.getItem('pasterry_municipios_ibge_v1') || '[]');
+    if (Array.isArray(municipiosSalvos) && municipiosSalvos.length) municipiosBrasilCache = municipiosSalvos;
+  } catch(e) {}
+  carregarMunicipiosBrasil();
+
   var rua = document.getElementById('rua');
   var numero = document.getElementById('numero');
+  var bairro = document.getElementById('bairro');
+  var cep = document.getElementById('cep');
   var cidade = document.getElementById('cidade');
-  rua.addEventListener('input', calcDebounced);
-  numero.addEventListener('input', calcDebounced);
-  cidade.addEventListener('change', calcDebounced);
+  // O cliente digita o nome da rua manualmente; sem autocomplete de ruas.
+  function enderecoFoiEditado() {
+    origemLocalizacaoEntrega = 'endereco';
+    sequenciaCalculoEndereco++; // invalida qualquer geocodificação anterior
+    clienteLatLng = null;
+    distanciaAtual = null;
+    taxaAtual = null;
+    if (document.getElementById('geoStatus')) document.getElementById('geoStatus').textContent = '⏳ Endereço alterado. Recalculando pela rua e número informados...';
+    renderTotais();
+    calcDebounced();
+  }
+  rua.addEventListener('input', function() {
+    ruaSelecionadaFeature = null;
+    enderecoFoiEditado();
+  });
+  numero.addEventListener('input', enderecoFoiEditado);
+  bairro.addEventListener('input', enderecoFoiEditado);
+  if (cidade) {
+    cidade.addEventListener('input', function() {
+      origemLocalizacaoEntrega = 'endereco';
+      sequenciaCalculoEndereco++;
+      clienteLatLng = null; distanciaAtual = null; taxaAtual = null;
+      cidadeSelecionadaUF = '';
+      mostrarSugestoesCidade();
+      ruaSelecionadaFeature = null;
+      fecharSugestoesRua();
+      taxaAtual = null; clienteLatLng = null;
+      // A cidade digitada restringe a busca geográfica, mas só calcula após endereço completo.
+      if (!cidade.value.trim()) { taxaAtual = null; clienteLatLng = null; renderTotais(); }
+    });
+    cidade.addEventListener('focus', mostrarSugestoesCidade);
+    cidade.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') fecharSugestoesCidade();
+      if (e.key === 'Enter') {
+        var primeira = document.querySelector('#sugestoesCidade button');
+        if (primeira) { e.preventDefault(); primeira.click(); }
+      }
+    });
+    document.addEventListener('click', function(e) {
+      if (!document.getElementById('cidadeAutocomplete').contains(e.target)) fecharSugestoesCidade();
+
+    });
+  }
+  if (cep) {
+    var cepTimeout = null;
+    cep.addEventListener('input', function() {
+      cep.value = formatarCEP(cep.value);
+      if (cepTimeout) clearTimeout(cepTimeout);
+      if (cep.value.replace(/\D/g, '').length === 8) {
+        cepTimeout = setTimeout(function() {
+          var status = document.getElementById('geoStatus');
+          if (status) status.textContent = '🔎 Consultando CEP...';
+          buscarDadosCEP(cep.value).then(function(dados) {
+            if (dados) {
+              if (status) status.textContent = '✅ CEP localizado. Conferindo endereço...';
+              if (rua.value.trim() && numero.value.trim()) calcularTaxaEndereco();
+              else if (status) status.textContent = '✅ CEP localizado. Complete o número para calcular a entrega.';
+            } else {
+              if (status) status.textContent = '⚠️ CEP não encontrado. Você pode preencher o endereço manualmente.';
+              calcDebounced();
+            }
+          });
+        }, 450);
+      } else {
+        calcDebounced();
+      }
+    });
+  }
 
   var pagamento = document.getElementById('pagamento');
   var trocoInput = document.getElementById('troco');
@@ -1798,8 +2531,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
   var telEl = document.getElementById('telefone');
   if (!telEl.value) telEl.value = '(11) ';
+  var buscarClienteDebounced = debounce(buscarUltimoClientePorTelefone, 450);
   telEl.addEventListener('input', function() {
     mascaraTelefone(telEl);
+    if (telEl.value.replace(/\D/g, '').length >= 10) buscarClienteDebounced();
     if (typeof window.trackEvent === 'function' && telEl.value.replace(/\D/g,'').length >= 10) {
       window.trackEvent('identificacao', { telefone: telEl.value.replace(/\D/g,'') });
     }
