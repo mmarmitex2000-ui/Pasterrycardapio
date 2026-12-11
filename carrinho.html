@@ -718,6 +718,74 @@ h3 .count {
 @keyframes setaCampoMove{from{transform:translateY(-3px)}to{transform:translateY(3px)}}
 .campo-com-erro{border:2px solid #e00000!important;box-shadow:0 0 0 3px rgba(224,0,0,.14)!important}
 
+
+
+/* Ajustes compactos para o modal de finalização em celulares */
+@media (max-width: 600px) {
+  #modalEndereco {
+    align-items: flex-start;
+    padding: 8px;
+    padding-top: max(8px, env(safe-area-inset-top));
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  #modalEndereco .modal-content {
+    width: 100%;
+    max-width: none;
+    max-height: calc(100dvh - 16px);
+    padding: 12px;
+    border-radius: 14px;
+  }
+  #modalEndereco .modal-header { margin-bottom: 4px; }
+  #modalEndereco .modal-header h3 { font-size: 15px; line-height: 1.15; }
+  #modalEndereco .close-btn { width: 27px; height: 27px; font-size: 14px; }
+  #modalEndereco .field-label { font-size: 10px; line-height: 1.1; margin-top: 3px; margin-bottom: 0; }
+  #modalEndereco input,
+  #modalEndereco select {
+    padding: 6px 8px;
+    margin: 1px 0 2px;
+    min-height: 32px;
+    height: 32px;
+    font-size: 13px;
+    line-height: 1.2;
+    border-width: 1px;
+    border-radius: 7px;
+  }
+  #modalEndereco textarea {
+    padding: 6px 8px !important;
+    margin: 1px 0 2px !important;
+    min-height: 42px;
+    height: 42px;
+    font-size: 13px !important;
+    line-height: 1.2;
+  }
+  #modalEndereco .geo-btn {
+    padding: 7px 8px;
+    margin: 1px 0 3px;
+    min-height: 34px;
+    font-size: 12px;
+  }
+  #modalEndereco #cidadeAutocomplete input { margin-bottom: 2px; }
+  #modalEndereco .modal-content > div[style*="grid-template-columns"] { gap: 6px !important; }
+  #modalEndereco .cupom-modal { margin-top: 5px; padding: 7px; }
+  #modalEndereco .cupom-modal h4 { font-size: 12px; margin: 3px 0; }
+  #modalEndereco .cupom-modal .itens,
+  #modalEndereco .cupom-modal .total { font-size: 12px; }
+  #modalEndereco .btn.primary {
+    padding: 10px 12px;
+    min-height: 40px;
+    font-size: 14px;
+  }
+  #modalEndereco #trocoPreview,
+  #modalEndereco .erro-geral { font-size: 11px; }
+}
+@media (max-width: 600px) and (max-height: 720px) {
+  #modalEndereco .modal-content { padding: 8px; max-height: calc(100dvh - 12px); }
+  #modalEndereco .field-label { margin-top: 2px; }
+  #modalEndereco input, #modalEndereco select { min-height: 29px; height: 29px; padding: 4px 7px; }
+  #modalEndereco textarea { min-height: 36px; height: 36px; padding: 4px 7px !important; }
+  #modalEndereco .geo-btn { min-height: 30px; padding: 5px 7px; }
+}
+
 </style>
 </head>
 <body>
@@ -824,7 +892,7 @@ h3 .count {
     <input id="referencia" placeholder="Ex.: casa com portão azul, perto da praça" autocomplete="off" maxlength="180">
 
     <label class="field-label">Observação <span style="font-weight:400;color:#718096;">(opcional)</span></label>
-    <textarea id="observacao" placeholder="Alguma informação sobre seu pedido ou entrega?" rows="3" maxlength="500" style="width:100%;padding:12px 14px;margin:5px 0;border:1.5px solid #333;border-radius:var(--raio-sm);background:#fff;color:#1A1210;font-size:15px;font-family:inherit;resize:vertical;"></textarea>
+    <textarea id="observacao" placeholder="Alguma informação sobre seu pedido ou entrega?" rows="2" maxlength="500" style="width:100%;padding:12px 14px;margin:5px 0;border:1.5px solid #333;border-radius:var(--raio-sm);background:#fff;color:#1A1210;font-size:15px;font-family:inherit;resize:vertical;"></textarea>
 
     <label class="field-label"><span class="required">*</span> Forma de pagamento</label>
     <select id="pagamento">
