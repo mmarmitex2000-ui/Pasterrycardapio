@@ -903,12 +903,6 @@ h3 .count {
       </div>
     </div>
 
-    <label class="field-label">Referência <span style="font-weight:400;color:#718096;">(opcional)</span></label>
-    <input id="referencia" placeholder="Ex.: casa com portão azul, perto da praça" autocomplete="off" maxlength="180">
-
-    <label class="field-label">Observação <span style="font-weight:400;color:#718096;">(opcional)</span></label>
-    <textarea id="observacao" placeholder="Alguma informação sobre seu pedido ou entrega?" rows="2" maxlength="500" style="width:100%;padding:12px 14px;margin:5px 0;border:1.5px solid #333;border-radius:var(--raio-sm);background:#fff;color:#1A1210;font-size:15px;font-family:inherit;resize:vertical;"></textarea>
-
     <label class="field-label"><span class="required">*</span> Forma de pagamento</label>
     <select id="pagamento">
       <option value="">Selecione</option>
@@ -2423,16 +2417,12 @@ function enviarPedido() {
     cliente: {
       nome: nome.value.trim(), telefone: telDigits, cep: document.getElementById('cep').value.trim(), cidade: cidade.value.trim(),
       rua: rua.value.trim(), numero: numero.value.trim(), bairro: bairro.value.trim(),
-      referencia: document.getElementById('referencia').value.trim(),
-      observacao: document.getElementById('observacao').value.trim(),
       pagamento: pagamento.value,
       troco: valorDigitado ? Math.round(valorRecebido * 100) : null,
       lat: clienteLatLng ? clienteLatLng.lat : null,
       lng: clienteLatLng ? clienteLatLng.lng : null
     },
     itens: itensFormatados,
-    observacao: document.getElementById('observacao').value.trim(),
-    referencia: document.getElementById('referencia').value.trim(),
     subtotal: subTotal, taxa: taxaAtual, taxaEntrega: taxaAtual,
     distanciaKm: distanciaAtual ? Number(distanciaAtual.toFixed(2)) : null,
     total: totalFinal, pagamento: pagamento.value,
